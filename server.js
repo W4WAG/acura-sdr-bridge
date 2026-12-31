@@ -24,7 +24,7 @@ const PASSWORD =
   process.env.UPSTREAM_PASSWORD ||
   process.env.UBERSDR_PASSWORD ||
   "";
-const CLIENT = "ACURA-DX1000/3.2";
+const CLIENT = "ACURA-DX1000/3.3";
 
 /* ============================================================
    RECEIVERS  (new in v3.0)
@@ -41,10 +41,10 @@ const CLIENT = "ACURA-DX1000/3.2";
    ============================================================ */
 const DEFAULT_RECEIVERS = [
   { callsign: "K3FEF", location: "Milford, PA", url: process.env.UBERSDR_URL || process.env.UPSTREAM_URL || "https://ubersdr.k3fef.com" },
-  { callsign: "K3GMQ", location: "Buckingham, PA", url: "https://ubersdr.k3gmq.com" },
   { callsign: "N3NYN", location: "Clarksville, MD", url: "https://n3nyn.tunnel.ubersdr.org" },
   { callsign: "KH2R", location: "Kerhonkson, NY", url: "https://kh2r.tunnel.ubersdr.org" },
-  { callsign: "K1RA", location: "Warrenton, VA", url: "https://ubersdr.k1ra.us:9443" }
+  { callsign: "K1YW", location: "Lancaster, MA", url: "https://k1yw.tunnel.ubersdr.org" },
+  { callsign: "K1HTV-4", location: "Amissville, VA", url: "https://home.k1htv.us" }
 ];
 
 function loadReceivers() {
@@ -75,7 +75,11 @@ const RECEIVERS = loadReceivers();
    ============================================================ */
 const EXTRA_RECEIVERS = [
   { callsign: "JN68JA", location: "Fridolfing, Germany", url: "https://sdr.regenwolf.de" },
-  { callsign: "KD6FOZ", location: "Central Coast, California", url: "https://kd6foz.tunnel.ubersdr.org" }
+  { callsign: "NY4Q", location: "Dahlonega, GA", url: "https://websdr.lumpkinschools.com" },
+  { callsign: "N7QXB", location: "Salt Lake City, UT", url: "https://n7qxb.tunnel.ubersdr.org" },
+  { callsign: "KD6FOZ", location: "Central Coast, California", url: "https://kd6foz.tunnel.ubersdr.org" },
+  { callsign: "PP5RCA", location: "Itajai, Brazil", url: "https://pp5rca.tunnel.ubersdr.org" },
+  { callsign: "JA7KBR", location: "Tokyo, Japan", url: "https://ja7kbr.tunnel.ubersdr.org" }
 ];
 const ALL_RECEIVERS = RECEIVERS.concat(
   EXTRA_RECEIVERS.filter(x => !RECEIVERS.some(r => r.callsign === x.callsign))
@@ -1002,7 +1006,7 @@ app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.2
+`ACURA SDR BRIDGE v3.3
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -1028,7 +1032,7 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.2",
+    version: "3.3",
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
       id: ch.id,
@@ -1208,7 +1212,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.2 (shared channels + backup receivers + voice watch + receiver choice)");
+  console.log("ACURA SDR BRIDGE  -  v3.3 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
