@@ -1135,6 +1135,8 @@ function attachTalk(ws) {
         for (const c of talkClients) if (c !== client && c.ws.readyState === WebSocket.OPEN && c.ws.bufferedAmount < 64000) { try { c.ws.send(data, { binary: true }); } catch {} }
       } else if (talkAgent && talkNow === client && talkAgent.readyState === WebSocket.OPEN) {
         try { talkAgent.send(data, { binary: true }); } catch {}
+        // members in the app hear each other straight away, just as people on the repeaters do
+        for (const c of talkClients) if (c !== client && c.ws.readyState === WebSocket.OPEN && c.ws.bufferedAmount < 64000) { try { c.ws.send(data, { binary: true }); } catch {} }
       }
       return;
     }
@@ -1214,7 +1216,7 @@ app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.5
+`ACURA SDR BRIDGE v3.6
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -1241,7 +1243,7 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.5",
+    version: "3.6",
     talk: { mode: talkMode, hub: Boolean(talkAgent), members: talkClients.size, talking: Boolean(talkNow) },
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
@@ -1433,7 +1435,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.5 (shared channels + backup receivers + voice watch + receiver choice)");
+  console.log("ACURA SDR BRIDGE  -  v3.6 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
