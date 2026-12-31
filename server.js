@@ -24,7 +24,7 @@ const PASSWORD =
   process.env.UPSTREAM_PASSWORD ||
   process.env.UBERSDR_PASSWORD ||
   "";
-const CLIENT = "ACURA-DX1000/3.3";
+const CLIENT = "ACURA-DX1000/3.4";
 
 /* ============================================================
    RECEIVERS  (new in v3.0)
@@ -79,7 +79,8 @@ const EXTRA_RECEIVERS = [
   { callsign: "N7QXB", location: "Salt Lake City, UT", url: "https://n7qxb.tunnel.ubersdr.org" },
   { callsign: "KD6FOZ", location: "Central Coast, California", url: "https://kd6foz.tunnel.ubersdr.org" },
   { callsign: "PP5RCA", location: "Itajai, Brazil", url: "https://pp5rca.tunnel.ubersdr.org" },
-  { callsign: "JA7KBR", location: "Tokyo, Japan", url: "https://ja7kbr.tunnel.ubersdr.org" }
+  { callsign: "JA7KBR", location: "Tokyo, Japan", url: "https://ja7kbr.tunnel.ubersdr.org" },
+  { callsign: "SV1BTL", location: "Athens, Greece", url: "https://sv1btl.tunnel.ubersdr.org" }
 ];
 const ALL_RECEIVERS = RECEIVERS.concat(
   EXTRA_RECEIVERS.filter(x => !RECEIVERS.some(r => r.callsign === x.callsign))
@@ -1006,7 +1007,7 @@ app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.3
+`ACURA SDR BRIDGE v3.4
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -1032,7 +1033,7 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.3",
+    version: "3.4",
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
       id: ch.id,
@@ -1212,7 +1213,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.3 (shared channels + backup receivers + voice watch + receiver choice)");
+  console.log("ACURA SDR BRIDGE  -  v3.4 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
