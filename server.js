@@ -24,7 +24,7 @@ const PASSWORD =
   process.env.UPSTREAM_PASSWORD ||
   process.env.UBERSDR_PASSWORD ||
   "";
-const CLIENT = "ACURA-DX1000/3.1";
+const CLIENT = "ACURA-DX1000/3.2";
 
 /* ============================================================
    RECEIVERS  (new in v3.0)
@@ -60,6 +60,31 @@ function loadReceivers() {
   return DEFAULT_RECEIVERS;
 }
 const RECEIVERS = loadReceivers();
+
+/* ============================================================
+   LISTENER'S CHOICE  (new in v3.2)
+   ---------------------------------------------------------
+   A web page may add  receiver: "JN68JA"  to its "tune" message
+   to ask for one receiver. With no receiver (the DX-1000 page)
+   or an unknown one, nothing changes: RECEIVERS are tried in
+   order. If the chosen receiver turns us away, the normal list
+   is used so there is still sound, and the "tuned" message says
+   which receiver is really playing.
+   EXTRA_RECEIVERS are far away, so they are only ever used when
+   a listener picks them.
+   ============================================================ */
+const EXTRA_RECEIVERS = [
+  { callsign: "JN68JA", location: "Fridolfing, Germany", url: "https://sdr.regenwolf.de" },
+  { callsign: "KD6FOZ", location: "Central Coast, California", url: "https://kd6foz.tunnel.ubersdr.org" }
+];
+const ALL_RECEIVERS = RECEIVERS.concat(
+  EXTRA_RECEIVERS.filter(x => !RECEIVERS.some(r => r.callsign === x.callsign))
+);
+
+function cleanChoice(value) {
+  const want = typeof value === "string" ? value.trim().toUpperCase() : "";
+  return want && ALL_RECEIVERS.some(r => r.callsign === want) ? want : "";
+}
 
 // Defaults used only until the browser sends its first real "tune".
 const DEFAULT_FREQUENCY = 7255000; // Hz
@@ -494,8 +519,9 @@ function receiverInfo(receiver) {
 }
 
 class Channel {
-  constructor(frequency, mode) {
+  constructor(frequency, mode, want) {
     this.id = "CH" + (++channelCounter);
+    this.want = want || ""; // receiver the listener picked, or "" for automatic
     this.frequency = frequency;
     this.mode = mode;
     this.listeners = new Set();
@@ -511,7 +537,7 @@ class Channel {
     this.reconnects = 0;
     this.gotAudio = false;
     channels.add(this);
-    log(this.id, "CREATED @", frequency, mode);
+    log(this.id, "CREATED @", frequency, mode, this.want ? "wants " + this.want : "");
   }
 
   tunedMessage() {
@@ -520,8 +546,22 @@ class Channel {
       frequency: this.frequency,
       mode: this.mode,
       receiver: receiverInfo(this.receiver),
+      wanted: this.want,
       listeners: this.listeners.size
     };
+  }
+
+  // Receivers to try, best first: the listener's pick, then the normal list.
+  candidates() {
+    if (!this.want) return RECEIVERS;
+    return ALL_RECEIVERS.filter(r => r.callsign === this.want)
+      .concat(RECEIVERS.filter(r => r.callsign !== this.want));
+  }
+
+  // Can a listener who asked for this receiver ("" = automatic) use this channel?
+  serves(want) {
+    if (this.want === want) return true;
+    return Boolean(want && this.upstreamOpen && this.receiver && this.receiver.callsign === want);
   }
 
   broadcastJSON(obj) {
@@ -606,7 +646,8 @@ class Channel {
 
   async tryReceivers(index, reasons) {
     if (this.closed) return;
-    if (index >= RECEIVERS.length) {
+    const list = this.candidates();
+    if (index >= list.length) {
       this.starting = false;
       this.failAll(
         "Registration failed: all receivers are busy right now (" +
@@ -614,7 +655,7 @@ class Channel {
       );
       return;
     }
-    const receiver = RECEIVERS[index];
+    const receiver = list[index];
     const sessionId = uuid();
     try {
       await registerSession(receiver, sessionId);
@@ -947,9 +988,9 @@ function attachVoiceWatcher(browser) {
   browser.on("error", () => {});
 }
 
-function findChannel(frequency, mode, except) {
+function findChannel(frequency, mode, want, except) {
   for (const ch of channels) {
-    if (ch !== except && !ch.closed && ch.frequency === frequency && ch.mode === mode) return ch;
+    if (ch !== except && !ch.closed && ch.frequency === frequency && ch.mode === mode && ch.serves(want)) return ch;
   }
   return null;
 }
@@ -961,7 +1002,7 @@ app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.1
+`ACURA SDR BRIDGE v3.2
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -976,6 +1017,8 @@ VOICE WATCH: ${voiceWatchers.size} page(s), ${voiceMonitors.size} frequency moni
 
 RECEIVERS (tried in this order):
 ${RECEIVERS.map((r, i) => `${i + 1}. ${r.callsign || ""} ${r.location || ""}`.trim()).join("\n")}
+ONLY WHEN A LISTENER PICKS THEM:
+${ALL_RECEIVERS.slice(RECEIVERS.length).map(r => `- ${r.callsign} ${r.location}`).join("\n")}
 
 DEFAULT FREQUENCY:
 ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
@@ -985,7 +1028,7 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.1",
+    version: "3.2",
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
       id: ch.id,
@@ -993,6 +1036,7 @@ app.get("/status", (req, res) => {
       mode: ch.mode,
       listeners: ch.listeners.size,
       receiver: receiverInfo(ch.receiver),
+      wanted: ch.want,
       open: ch.upstreamOpen
     }))
   });
@@ -1071,18 +1115,18 @@ function attachBridge(browser, opts) {
     }
   };
 
-  function tuneTo(frequency, mode) {
+  function tuneTo(frequency, mode, want) {
     if (closed) return;
     const current = listener.channel;
 
     // Already there.
-    if (current && !current.closed && current.frequency === frequency && current.mode === mode) {
+    if (current && !current.closed && current.frequency === frequency && current.mode === mode && current.serves(want)) {
       if (current.upstreamOpen) listener.sendJSON(current.tunedMessage());
       return;
     }
 
     // Someone is already listening there: share it.
-    const existing = findChannel(frequency, mode, current);
+    const existing = findChannel(frequency, mode, want, current);
     if (existing) {
       if (current) current.remove(listener);
       existing.add(listener);
@@ -1090,14 +1134,15 @@ function attachBridge(browser, opts) {
     }
 
     // Alone on our channel: just retune it (no new receiver session).
-    if (current && !current.closed && current.listeners.size === 1) {
+    if (current && !current.closed && current.listeners.size === 1 && current.serves(want)) {
+      current.want = want;
       current.retune(frequency, mode);
       return;
     }
 
-    // Leave the shared channel and start our own.
+    // Leave the old channel (shared, or on another receiver) and start our own.
     if (current) current.remove(listener);
-    const ch = new Channel(frequency, mode);
+    const ch = new Channel(frequency, mode, want);
     ch.add(listener);
     ch.start();
   }
@@ -1116,7 +1161,7 @@ function attachBridge(browser, opts) {
       const frequency = Number(msg.frequency);
       if (!Number.isFinite(frequency) || frequency <= 0) return;
       const mode = String(msg.mode || (listener.channel ? listener.channel.mode : DEFAULT_MODE)).toLowerCase();
-      tuneTo(Math.round(frequency), mode);
+      tuneTo(Math.round(frequency), mode, cleanChoice(msg.receiver));
       return;
     }
 
@@ -1137,10 +1182,10 @@ function attachBridge(browser, opts) {
   });
 
   if (fixed) {
-    tuneTo(DEFAULT_FREQUENCY, DEFAULT_MODE);
+    tuneTo(DEFAULT_FREQUENCY, DEFAULT_MODE, "");
   } else {
     setTimeout(() => {
-      if (!closed && !listener.channel) tuneTo(DEFAULT_FREQUENCY, DEFAULT_MODE);
+      if (!closed && !listener.channel) tuneTo(DEFAULT_FREQUENCY, DEFAULT_MODE, "");
     }, 1500);
   }
 }
@@ -1163,7 +1208,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.1 (shared channels + backup receivers + voice watch)");
+  console.log("ACURA SDR BRIDGE  -  v3.2 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
