@@ -1190,6 +1190,8 @@ setInterval(() => {                       // a dropped connection must never lea
   for (const c of [...talkClients]) if (c.floor && now - c.lastAudio > 1500) talkEnd(c, "no sound");
   if (talkHubKeyed && now - talkHubAt > 1500) { talkHubKeyed = false; talkAll(); }
 }, 300);
+// the Hub helper hangs up after 70 quiet seconds, so say hello often
+setInterval(() => { if (talkAgent) talkSend(talkAgent, { type: "hello" }); }, 15000);
 setInterval(() => {
   for (const ws of talkWss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; try { ws.ping(); } catch {} }
 }, 20000);
@@ -1216,7 +1218,7 @@ app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.6
+`ACURA SDR BRIDGE v3.7
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -1243,7 +1245,7 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.6",
+    version: "3.7",
     talk: { mode: talkMode, hub: Boolean(talkAgent), members: talkClients.size, talking: Boolean(talkNow) },
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
@@ -1435,7 +1437,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.6 (shared channels + backup receivers + voice watch + receiver choice)");
+  console.log("ACURA SDR BRIDGE  -  v3.7 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
