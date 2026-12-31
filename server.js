@@ -1001,13 +1001,220 @@ function findChannel(frequency, mode, want, except) {
 }
 
 /* ============================================================
+   MEMBERS' TALK  (/talk)
+
+   A member signs in on the website and gets a ticket. The page
+   opens /talk with that ticket, and this server asks the website
+   if it is good (member list, password and off switch all live
+   there). One person talks at a time.
+
+   test mode: the member's voice is played back to them only.
+   room mode: members who are signed in hear each other. Nothing goes on the air.
+   live mode: the voice goes to the Hub helper ("agent"), a small
+   program next to AllStar that opens its own outgoing connection
+   here, so the Hub server needs no open ports.
+
+   Sound both ways: 8 kHz, 16-bit, one channel, little endian.
+   ============================================================ */
+const TALK_SITE = (process.env.TALK_SITE || "https://acurahamradio.org").replace(/\/$/, "");
+const TALK_API = TALK_SITE + "/wp-json/acura-talk/v1/";
+const TALK_MAX_CLIENTS = 40;
+const TALK_TEST_BYTES = 16000 * 20;
+const talkClients = new Set();
+let talkAgent = null;      // the Hub helper's socket
+let talkNow = null;        // the client who has the floor
+let talkMode = "off";
+let talkMax = 90;
+let talkHubKeyed = false;
+let talkHubAt = 0;
+
+async function talkAsk(path, body) {
+  const r = await fetch(TALK_API + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": "ACURA-Talk/1.0" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(12000)
+  });
+  return r.json();
+}
+function talkSend(ws, obj) {
+  if (ws.readyState === WebSocket.OPEN) { try { ws.send(JSON.stringify(obj)); } catch {} }
+}
+function talkState() {
+  return { type: "state", mode: talkMode, max: talkMax, hub: Boolean(talkAgent), talking: talkNow ? talkNow.call : "", keyed: talkHubKeyed, on: talkClients.size, who: [...talkClients].map(c => c.call) };
+}
+function talkAll() { const s = talkState(); for (const c of talkClients) talkSend(c.ws, s); }
+function talkLog(c, secs, why) {
+  talkAsk("log", { ticket: c.ticket, secs: Math.round(secs * 10) / 10, mode: c.floorMode, why }).catch(() => {});
+}
+function talkEnd(c, why) {
+  if (!c.floor) return;
+  c.floor = false;
+  clearTimeout(c.timer);
+  const secs = (Date.now() - c.t0) / 1000;
+  if (talkNow === c) {
+    talkNow = null;
+    if (talkAgent && c.floorMode === "live") talkSend(talkAgent, { type: "end" });
+  }
+  talkSend(c.ws, { type: "stop", why });
+  if (c.floorMode === "test") {
+    const all = Buffer.concat(c.rec);
+    c.rec = [];
+    c.recBytes = 0;
+    if (all.length > 3200) {
+      talkSend(c.ws, { type: "playback", secs: all.length / 16000 });
+      for (let i = 0; i < all.length; i += 9600) { try { c.ws.send(all.subarray(i, i + 9600), { binary: true }); } catch {} }
+      talkSend(c.ws, { type: "played" });
+    }
+  }
+  log("TALK:", c.call, c.floorMode, secs.toFixed(1) + "s", why);
+  talkLog(c, secs, why);
+  talkAll();
+}
+function talkStart(c) {
+  if (c.floor) return;
+  const no = why => talkSend(c.ws, { type: "no", why });
+  if (talkMode === "off") return no("The talk button is turned off right now.");
+  if (talkMode === "room") {
+    if (talkNow) return no(talkNow.call + " is talking. Please wait.");
+    talkNow = c;
+  }
+  if (talkMode === "live") {
+    if (!talkAgent) return no("The Hub is not connected right now. Please try again in a minute.");
+    if (talkNow) return no(talkNow.call + " is talking. Please wait.");
+    if (talkHubKeyed && Date.now() - talkHubAt < 1500) return no("Someone is talking. Please wait.");
+    talkNow = c;
+    talkSend(talkAgent, { type: "begin", call: c.call });
+  }
+  c.floor = true;
+  c.floorMode = talkMode;
+  c.t0 = Date.now();
+  c.lastAudio = Date.now();
+  c.rec = [];
+  c.recBytes = 0;
+  c.timer = setTimeout(() => talkEnd(c, "time limit"), (talkMode === "test" ? 20 : talkMax) * 1000);
+  talkSend(c.ws, { type: "go", mode: talkMode, max: talkMode === "test" ? 20 : talkMax });
+  talkAll();
+}
+function talkMember(ws, ticket, a) {
+  if (talkClients.size >= TALK_MAX_CLIENTS) { talkSend(ws, { type: "bye", why: "Too many people are signed in. Please try again soon." }); ws.close(); return null; }
+  // the same member signing in again replaces the older window
+  for (const old of [...talkClients]) if (old.call === a.call) { talkEnd(old, "signed in somewhere else"); talkSend(old.ws, { type: "bye", why: "You signed in on another device." }); old.ws.close(); talkClients.delete(old); }
+  const c = { ws, ticket, call: a.call, floor: false, rec: [], recBytes: 0, lastAudio: 0, budget: 0, budgetAt: Date.now() };
+  talkMode = a.mode;
+  talkMax = a.max;
+  talkClients.add(c);
+  talkSend(ws, { type: "ready", call: a.call });
+  talkAll();
+  log("TALK: signed in", a.call, "-", talkClients.size, "on");
+  return c;
+}
+function attachTalk(ws) {
+  let client = null, agent = false, busy = false;
+  ws.alive = true;
+  ws.on("pong", () => { ws.alive = true; });
+  const late = setTimeout(() => { if (!client && !agent) ws.close(); }, 20000);
+  ws.on("message", async (data, isBinary) => {
+    if (isBinary) {
+      if (agent) {                       // sound from the Hub, for everyone signed in
+        talkHubKeyed = true; talkHubAt = Date.now();
+        if (talkMode === "live") for (const c of talkClients) if (!c.floor && c.ws.readyState === WebSocket.OPEN && c.ws.bufferedAmount < 64000) { try { c.ws.send(data, { binary: true }); } catch {} }
+        return;
+      }
+      if (!client || !client.floor || data.length % 2 || data.length > 9600) return;
+      // never faster than real time (with a little room), so nobody can flood the Hub
+      const now = Date.now();
+      client.budget = Math.min(32000, client.budget + (now - client.budgetAt) * 17);
+      client.budgetAt = now;
+      if (client.budget < data.length - 16000) return;
+      client.budget -= data.length;
+      client.lastAudio = now;
+      if (client.floorMode === "test") {
+        if (client.recBytes < TALK_TEST_BYTES) { client.rec.push(Buffer.from(data)); client.recBytes += data.length; }
+      } else if (client.floorMode === "room") {
+        for (const c of talkClients) if (c !== client && c.ws.readyState === WebSocket.OPEN && c.ws.bufferedAmount < 64000) { try { c.ws.send(data, { binary: true }); } catch {} }
+      } else if (talkAgent && talkNow === client && talkAgent.readyState === WebSocket.OPEN) {
+        try { talkAgent.send(data, { binary: true }); } catch {}
+      }
+      return;
+    }
+    let m;
+    try { m = JSON.parse(data.toString().slice(0, 2000)); } catch { return; }
+    if (agent) {
+      if (m.type === "hub") { const k = Boolean(m.keyed); if (k) talkHubAt = Date.now(); if (k !== talkHubKeyed) { talkHubKeyed = k; talkAll(); } }
+      return;
+    }
+    if (client) {
+      if (m.type === "ptt") { if (m.on) talkStart(client); else talkEnd(client, "done"); }
+      return;
+    }
+    if (busy) return;
+    if (m.type === "auth" && typeof m.ticket === "string") {
+      busy = true;
+      try {
+        const a = await talkAsk("check", { ticket: m.ticket });
+        if (!a || !a.ok) { talkSend(ws, { type: "bye", why: "Please sign in again.", again: true }); ws.close(); return; }
+        if (ws.readyState === WebSocket.OPEN) client = talkMember(ws, m.ticket, a);
+      } catch (e) { talkSend(ws, { type: "bye", why: "The sign-in could not be checked. Please try again." }); ws.close(); }
+      return;
+    }
+    if (m.type === "agent" && typeof m.key === "string") {
+      busy = true;
+      try {
+        const a = await talkAsk("agent", { key: m.key });
+        if (!a || !a.ok) { log("TALK: Hub helper refused"); talkSend(ws, { type: "bye", why: "not approved" }); ws.close(); return; }
+        if (talkAgent && talkAgent !== ws) { try { talkAgent.close(); } catch {} }
+        agent = true; talkAgent = ws; talkHubKeyed = false;
+        talkSend(ws, { type: "welcome" });
+        log("TALK: Hub helper connected");
+        talkAll();
+      } catch (e) { ws.close(); }
+    }
+  });
+  ws.on("close", () => {
+    clearTimeout(late);
+    if (client) { talkEnd(client, "left"); talkClients.delete(client); talkAll(); }
+    if (agent && talkAgent === ws) {
+      talkAgent = null; talkHubKeyed = false;
+      log("TALK: Hub helper left");
+      if (talkNow && talkNow.floorMode === "live") talkEnd(talkNow, "hub dropped");
+      talkAll();
+    }
+  });
+  ws.on("error", () => {});
+}
+setInterval(() => {                       // a dropped connection must never leave the repeaters keyed
+  const now = Date.now();
+  for (const c of [...talkClients]) if (c.floor && now - c.lastAudio > 1500) talkEnd(c, "no sound");
+  if (talkHubKeyed && now - talkHubAt > 1500) { talkHubKeyed = false; talkAll(); }
+}, 300);
+setInterval(() => {
+  for (const ws of talkWss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; try { ws.ping(); } catch {} }
+}, 20000);
+setInterval(async () => {                 // follows the off switch and the member list while anyone is signed in
+  const list = [...talkClients];
+  if (!list.length) return;
+  let r;
+  try { r = await talkAsk("check", { tickets: list.map(c => c.ticket) }); } catch { return; }
+  if (!r || !r.results || !r.mode) return;
+  for (const c of list) {
+    if (r.results[c.ticket] === false) { talkEnd(c, "signed out"); talkSend(c.ws, { type: "bye", why: "Please sign in again.", again: true }); c.ws.close(); }
+  }
+  if (r.mode !== talkMode || r.max !== talkMax) {
+    talkMode = r.mode; talkMax = r.max;
+    for (const x of talkClients) if (x.floor && x.floorMode !== talkMode) talkEnd(x, "turned off");
+    talkAll();
+  }
+}, 15000);
+
+/* ============================================================
    STATIC PAGES
    ============================================================ */
 app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.4
+`ACURA SDR BRIDGE v3.5
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -1016,6 +1223,7 @@ ENDPOINTS:
 /test        - simple browser test page
 /status      - what is playing right now (JSON)
 /voice-watch - "talking now" alerts for oceanic voice frequencies
+/talk        - members' talk button (sign-in checked by the website)
 
 NOW: ${listeners} listener(s) on ${channels.size} receiver session(s)
 VOICE WATCH: ${voiceWatchers.size} page(s), ${voiceMonitors.size} frequency monitor(s)
@@ -1033,7 +1241,8 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.4",
+    version: "3.5",
+    talk: { mode: talkMode, hub: Boolean(talkAgent), members: talkClients.size, talking: Boolean(talkNow) },
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
       id: ch.id,
@@ -1062,6 +1271,7 @@ app.get("/test", (req, res) => {
 const sdrWss = new WebSocket.Server({ noServer: true, perMessageDeflate: false });
 const testWss = new WebSocket.Server({ noServer: true, perMessageDeflate: false });
 const voiceWss = new WebSocket.Server({ noServer: true, perMessageDeflate: false });
+const talkWss = new WebSocket.Server({ noServer: true, perMessageDeflate: false, maxPayload: 16384 });
 
 server.on("upgrade", (req, socket, head) => {
   let path;
@@ -1082,6 +1292,16 @@ server.on("upgrade", (req, socket, head) => {
   if (path === "/voice-watch") {
     voiceWss.handleUpgrade(req, socket, head, ws => {
       voiceWss.emit("connection", ws);
+    });
+    return;
+  }
+
+  if (path === "/talk") {
+    // pages of the club site, or the Hub helper (which sends no origin)
+    const from = req.headers.origin || "";
+    if (from && from !== TALK_SITE) { socket.destroy(); return; }
+    talkWss.handleUpgrade(req, socket, head, ws => {
+      attachTalk(ws);
     });
     return;
   }
@@ -1213,7 +1433,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.4 (shared channels + backup receivers + voice watch + receiver choice)");
+  console.log("ACURA SDR BRIDGE  -  v3.5 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
