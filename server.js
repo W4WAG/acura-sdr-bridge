@@ -1027,6 +1027,7 @@ let talkMode = "off";
 let talkMax = 90;
 let talkHubKeyed = false;
 let talkHubAt = 0;
+const talkKnown = new Map();             // ticket -> who it belongs to, for a quick return
 
 async function talkAsk(path, body) {
   const r = await fetch(TALK_API + path, {
@@ -1103,6 +1104,7 @@ function talkMember(ws, ticket, a) {
   const c = { ws, ticket, call: a.call, floor: false, rec: [], recBytes: 0, lastAudio: 0, budget: 0, budgetAt: Date.now() };
   talkMode = a.mode;
   talkMax = a.max;
+  talkKnown.set(ticket, { call: a.call, mode: a.mode, max: a.max, at: Date.now() });
   talkClients.add(c);
   talkSend(ws, { type: "ready", call: a.call });
   talkAll();
@@ -1154,7 +1156,10 @@ function attachTalk(ws) {
     if (m.type === "auth" && typeof m.ticket === "string") {
       busy = true;
       try {
-        const a = await talkAsk("check", { ticket: m.ticket });
+        // someone who was signed in a few minutes ago is let straight back in; the website is asked again right after
+        const old = talkKnown.get(m.ticket), quick = old && Date.now() - old.at < 20 * 60000;
+        const a = quick ? { ok: true, call: old.call, mode: talkMode === "off" ? old.mode : talkMode, max: old.max } : await talkAsk("check", { ticket: m.ticket });
+        if (quick) setTimeout(talkCheck, 50);
         if (!a || !a.ok) { talkSend(ws, { type: "bye", why: "Please sign in again.", again: true }); ws.close(); return; }
         if (ws.readyState === WebSocket.OPEN) client = talkMember(ws, m.ticket, a);
       } catch (e) { talkSend(ws, { type: "bye", why: "The sign-in could not be checked. Please try again." }); ws.close(); }
@@ -1195,21 +1200,24 @@ setInterval(() => { if (talkAgent) talkSend(talkAgent, { type: "hello" }); }, 15
 setInterval(() => {
   for (const ws of talkWss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; try { ws.ping(); } catch {} }
 }, 20000);
-setInterval(async () => {                 // follows the off switch and the member list while anyone is signed in
+async function talkCheck() {              // follows the off switch and the member list while anyone is signed in
   const list = [...talkClients];
   if (!list.length) return;
   let r;
   try { r = await talkAsk("check", { tickets: list.map(c => c.ticket) }); } catch { return; }
   if (!r || !r.results || !r.mode) return;
   for (const c of list) {
-    if (r.results[c.ticket] === false) { talkEnd(c, "signed out"); talkSend(c.ws, { type: "bye", why: "Please sign in again.", again: true }); c.ws.close(); }
+    if (r.results[c.ticket] === false) { talkKnown.delete(c.ticket); talkEnd(c, "signed out"); talkSend(c.ws, { type: "bye", why: "Please sign in again.", again: true }); c.ws.close(); }
   }
   if (r.mode !== talkMode || r.max !== talkMax) {
     talkMode = r.mode; talkMax = r.max;
     for (const x of talkClients) if (x.floor && x.floorMode !== talkMode) talkEnd(x, "turned off");
     talkAll();
   }
-}, 15000);
+  for (const c of list) { const k = talkKnown.get(c.ticket); if (k) { k.at = Date.now(); k.mode = talkMode; k.max = talkMax; } }
+  for (const [t, k] of talkKnown) if (Date.now() - k.at > 20 * 60000) talkKnown.delete(t);
+}
+setInterval(talkCheck, 15000);
 
 /* ============================================================
    STATIC PAGES
@@ -1218,7 +1226,7 @@ app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.7
+`ACURA SDR BRIDGE v3.8
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -1245,7 +1253,7 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.7",
+    version: "3.8",
     talk: { mode: talkMode, hub: Boolean(talkAgent), members: talkClients.size, talking: Boolean(talkNow) },
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
@@ -1437,7 +1445,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.7 (shared channels + backup receivers + voice watch + receiver choice)");
+  console.log("ACURA SDR BRIDGE  -  v3.8 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
