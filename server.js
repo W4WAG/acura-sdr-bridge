@@ -1055,7 +1055,7 @@ function talkEnd(c, why) {
   const secs = (Date.now() - c.t0) / 1000;
   if (talkNow === c) {
     talkNow = null;
-    if (talkAgent && c.floorMode === "live") talkSend(talkAgent, { type: "end" });
+    if (talkAgent && c.floorMode === "live") talkHubEnd();
   }
   talkSend(c.ws, { type: "stop", why });
   if (c.floorMode === "test") {
@@ -1083,6 +1083,7 @@ function talkStart(c) {
   if (talkMode === "live") {
     if (!talkAgent) return no("The Hub is not connected right now. Please try again in a minute.");
     if (talkNow) return no(talkNow.call + " is talking. Please wait.");
+    if (talkDrain) return no("Someone is just finishing. Please wait.");
     if (talkHubKeyed && Date.now() - talkHubAt < 1500) return no("Someone is talking. Please wait.");
     talkNow = c;
     talkSend(talkAgent, { type: "begin", call: c.call });
@@ -1126,7 +1127,7 @@ function attachTalk(ws) {
       if (!client || !client.floor || data.length % 2 || data.length > 9600) return;
       // never faster than real time (with a little room), so nobody can flood the Hub
       const now = Date.now();
-      client.budget = Math.min(32000, client.budget + (now - client.budgetAt) * 17);
+      client.budget = Math.min(72000, client.budget + (now - client.budgetAt) * 17);
       client.budgetAt = now;
       if (client.budget < data.length - 16000) return;
       client.budget -= data.length;
@@ -1136,7 +1137,7 @@ function attachTalk(ws) {
       } else if (client.floorMode === "room") {
         for (const c of talkClients) if (c !== client && c.ws.readyState === WebSocket.OPEN && c.ws.bufferedAmount < 64000) { try { c.ws.send(data, { binary: true }); } catch {} }
       } else if (talkAgent && talkNow === client && talkAgent.readyState === WebSocket.OPEN) {
-        try { talkAgent.send(data, { binary: true }); } catch {}
+        talkToHub(data);
         // members in the app hear each other straight away, just as people on the repeaters do
         for (const c of talkClients) if (c !== client && c.ws.readyState === WebSocket.OPEN && c.ws.bufferedAmount < 64000) { try { c.ws.send(data, { binary: true }); } catch {} }
       }
@@ -1192,9 +1193,28 @@ function attachTalk(ws) {
 }
 setInterval(() => {                       // a dropped connection must never leave the repeaters keyed
   const now = Date.now();
-  for (const c of [...talkClients]) if (c.floor && now - c.lastAudio > 1500) talkEnd(c, "no sound");
+  for (const c of [...talkClients]) if (c.floor && now - c.lastAudio > 4500) talkEnd(c, "no sound");
   if (talkHubKeyed && now - talkHubAt > 1500) { talkHubKeyed = false; talkAll(); }
 }, 300);
+// a talker's internet can pause for a moment: hold the repeaters with silence so the rest of the sentence still goes out
+const TALK_HUSH = Buffer.alloc(960);
+const TALK_NUDGE = Buffer.alloc(0);      // no sound, just "still here", while the Hub plays what it already has
+let talkPlayEnd = 0;                     // when the Hub will have played everything sent so far
+let talkDrain = null;                    // a turn is over, but the repeaters are still hearing the end of it
+function talkToHub(d) { talkPlayEnd = Math.max(talkPlayEnd, Date.now()) + d.length / 16; try { talkAgent.send(d, { binary: true }); } catch {} }
+function talkHubEnd() {
+  clearInterval(talkDrain); talkDrain = null;
+  const until = Math.min(talkPlayEnd, Date.now() + 3200);
+  const done = () => { clearInterval(talkDrain); talkDrain = null; talkPlayEnd = 0; if (talkAgent) talkSend(talkAgent, { type: "end" }); talkAll(); };
+  if (until - Date.now() < 700) return done();
+  talkDrain = setInterval(() => { if (!talkAgent || until - Date.now() < 300) return done(); try { talkAgent.send(TALK_NUDGE, { binary: true }); } catch {} }, 200);
+}
+setInterval(() => {
+  const c = talkNow;
+  if (!c || !c.floor || c.floorMode !== "live" || !talkAgent || talkAgent.readyState !== WebSocket.OPEN) return;
+  const gap = Date.now() - c.lastAudio;
+  if (gap > 400 && gap < 4500) { if (talkPlayEnd > Date.now() + 60) { try { talkAgent.send(TALK_NUDGE, { binary: true }); } catch {} } else talkToHub(TALK_HUSH); }
+}, 60);
 // the Hub helper hangs up after 70 quiet seconds, so say hello often
 setInterval(() => { if (talkAgent) talkSend(talkAgent, { type: "hello" }); }, 15000);
 setInterval(() => {
@@ -1226,7 +1246,7 @@ app.get("/", (req, res) => {
   let listeners = 0;
   for (const ch of channels) listeners += ch.listeners.size;
   res.type("text/plain").send(
-`ACURA SDR BRIDGE v3.8
+`ACURA SDR BRIDGE v3.9
 STATUS: ONLINE
 
 ENDPOINTS:
@@ -1253,7 +1273,7 @@ ${(DEFAULT_FREQUENCY / 1e6).toFixed(3)} MHz ${DEFAULT_MODE.toUpperCase()}
 
 app.get("/status", (req, res) => {
   res.json({
-    version: "3.8",
+    version: "3.9",
     talk: { mode: talkMode, hub: Boolean(talkAgent), members: talkClients.size, talking: Boolean(talkNow) },
     voiceWatch: voiceSnapshot().frequencies,
     channels: [...channels].map(ch => ({
@@ -1445,7 +1465,7 @@ voiceWss.on("connection", browser => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log("");
   console.log("==============================");
-  console.log("ACURA SDR BRIDGE  -  v3.8 (shared channels + backup receivers + voice watch + receiver choice)");
+  console.log("ACURA SDR BRIDGE  -  v3.9 (shared channels + backup receivers + voice watch + receiver choice)");
   console.log("==============================");
   console.log("Default:", (DEFAULT_FREQUENCY / 1e6).toFixed(3), "MHz", DEFAULT_MODE.toUpperCase());
   console.log("Live endpoint: /sdr   Status: /status");
